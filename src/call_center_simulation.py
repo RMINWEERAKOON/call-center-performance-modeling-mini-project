@@ -4,6 +4,7 @@ import simpy
 import random
 import matplotlib.pyplot as plt
 import numpy as np
+import csv
 
 class CallCenter: # Encapsulates environment, agent resource, and statistics.
     """
@@ -24,6 +25,10 @@ class CallCenter: # Encapsulates environment, agent resource, and statistics.
         self.wait_times = [] #List to collect how long each customer waits.
         self.in_queue = [] #Tracks queue size at each customer arrival.
         self.agent_busy_times = [0] * num_agents  # List that will hold total busy time (for each agent), For utilization calculation
+        self.agent_customers_served = [0] * num_agents
+        self.agent_total_service = [0.0] * num_agents
+        self.call_records = []  # New: store full call details
+
 
     def customer(self, customer_id): #Handles customer wait and service lifecycle.
         arrival_time = self.env.now #Marks when customer enters.
@@ -31,11 +36,25 @@ class CallCenter: # Encapsulates environment, agent resource, and statistics.
             # What time did customer get in queue?
             yield request #Pauses until agent available
             wait = self.env.now - arrival_time #Calculates how long customer waited before being served, adds to wait_times
+            start_service = self.env.now
             self.wait_times.append(wait)
             current_agent = self._get_free_agent()
             service_time = random.expovariate(1 / self.service_time_mean) #Random (exponential) duration the agent is busy with this customer.
             # Agent becomes busy
             self.agent_busy_times[current_agent] += service_time #Update how long agent worked.
+            self.agent_total_service[current_agent] += service_time
+            self.agent_customers_served[current_agent] += 1
+            finish_service = start_service + service_time
+            # Log record for CSV
+            self.call_records.append({
+                'Call ID': customer_id,
+                'Agent': current_agent + 1,
+                'Arrival Time': round(arrival_time, 2),
+                'Service Start': round(start_service, 2),
+                'Wait Time': round(wait, 2),
+                'Service Time': round(service_time, 2),
+                'Finish Time': round(finish_service, 2)
+            })
             yield self.env.timeout(service_time) #Simulation waits until service done
             # Agent is now free
 
@@ -63,8 +82,37 @@ def run_experiment(num_agents, arrival_rate, service_time_mean, sim_minutes=480)
     return { #returns summary statistics for further analysis and plotting
         'wait_times': call_center.wait_times,
         'utilization': utilization,
-        'max_queue': max(call_center.in_queue) if call_center.in_queue else 0
+        'max_queue': max(call_center.in_queue) if call_center.in_queue else 0,
+        'agent_customers_served': call_center.agent_customers_served,
+        'agent_busy_times': call_center.agent_busy_times,
+        'agent_total_service': call_center.agent_total_service,
+        'call_records': call_center.call_records 
     }
+def save_agent_stats_to_csv(agent_customers_served, agent_busy_times, agent_total_service, scenario_label):
+    filename = f"agent_stats_{scenario_label.lower().replace(' ', '_')}.csv"
+    with open(filename, mode="w", newline="") as file:
+        writer = csv.writer(file)
+        # Header
+        writer.writerow(["Agent#", "Customers Served", "Total Busy Time (min)", "Avg Service Time (min)"])
+        for idx, (served, busy, total_service) in enumerate(zip(agent_customers_served, agent_busy_times, agent_total_service)):
+            avg_service = total_service / served if served > 0 else 0
+            writer.writerow([idx+1, served, round(busy, 2), round(avg_service, 2)])
+    print(f"Agent stats saved to {filename}")
+
+def save_call_records_to_csv(call_records, scenario_label):
+    filename = f"call_details_{scenario_label.lower().replace(' ', '_')}.csv"
+    # Only save if there are records
+    if call_records:
+        with open(filename, mode="w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=call_records[0].keys())
+            writer.writeheader()
+            writer.writerows(call_records)
+        print(f"Call details saved to {filename}")
+    else:
+        print("No call records to save.")
+
+
+    
 
 def summarize_and_plot(results, scenario_labels):
     avg_waits = [sum(r['wait_times']) / len(r['wait_times']) for r in results]
@@ -129,15 +177,24 @@ if __name__ == '__main__':
         { 'num_agents': 5, 'arrival_rate': 1.0, 'service_time_mean': 3, 'label': 'More Agents' },
         { 'num_agents': 3, 'arrival_rate': 1.2, 'service_time_mean': 3, 'label': 'Surge Calls' }
     ]
-    results = [] #collect all the raw simulation outputs from each scenario.
-    labels = [] #store each scenario’s name
+    results = []
+    labels = []
     for sc in scenarios:
-        print(f"Running: {sc['label']}") #prints which scenario is currently being simulated
-        out = run_experiment(sc['num_agents'], sc['arrival_rate'], sc['service_time_mean'], sim_minutes=480) #run the run_experiment function and save the simulation results in out variable
+        print(f"Running: {sc['label']}")
+        out = run_experiment(sc['num_agents'], sc['arrival_rate'], sc['service_time_mean'], sim_minutes=480)
         print(f"{sc['label']}: Avg wait={sum(out['wait_times'])/len(out['wait_times']):.2f} mins,"
               f" Max Queue={out['max_queue']}, "
-              f"Avg Utilization={sum(out['utilization'])/len(out['utilization']):.2f}")  #prints a quick summary for each simulation
+              f"Avg Utilization={sum(out['utilization'])/len(out['utilization']):.2f}")
         results.append(out)
         labels.append(sc['label'])
+         # Save per-agent stats to CSV
+        save_agent_stats_to_csv(
+        out['agent_customers_served'],
+        out['agent_busy_times'],
+        out['agent_total_service'],
+        sc['label'] )
+        # Save per-agent stats to CSV
+        save_call_records_to_csv(out['call_records'], sc['label'])
     # Visualize and summarize
     avg_waits, max_queues, utilizations = summarize_and_plot(results, labels)
+   
